@@ -88,7 +88,7 @@ connector to this machine:
 
 ## Diagnostic jobs for the investigation agent
 
-The `diagnostics-demo` project holds 9 read-only diagnostic runbooks the incident.io
+The `diagnostics-demo` project holds 10 read-only diagnostic runbooks the incident.io
 investigation agent can run (via the 8800 gateway) to pull extra data during an incident.
 They query the **ai-demo-harness** telemetry (Prometheus `:9090`, Loki `:3100`) from the
 Rundeck node over `host.docker.internal`, and each ends with a machine-parseable block:
@@ -116,6 +116,7 @@ Re-import after editing:
 | Logs, Locks & Recent Change | `recent-error-logs` | Loki error/warn logs |
 | | `db-lock-diagnostics` | postgres-exporter lock/txn metrics |
 | | `recent-restarts` | Prometheus process uptime (deploy signal) |
+| Vendor health | `vendor-status-check` | Public status APIs of 10 enterprise SaaS vendors (Slack, Zoom, GitHub, Jira, Google Workspace, Cloudflare, Datadog, Stripe, Twilio, OpenAI) — run early to rule out vendor outages |
 
 Maps to the harness fault scenarios: payment-outage → `upstream-latency` + `recent-error-logs`;
 analytics-query → `db-lock-diagnostics` + `db-pool-saturation`; promo-checkout →

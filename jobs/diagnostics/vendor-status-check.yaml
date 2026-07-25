@@ -1,0 +1,119 @@
+- name: vendor-status-check
+  group: diagnostics
+  description: >-
+    Check the current public status of 10 commonly used enterprise SaaS vendors
+    (Slack, Zoom, GitHub, Jira, Google Workspace, Cloudflare, Datadog, Stripe,
+    Twilio, OpenAI) via their status APIs. Run this EARLY in an investigation to
+    rule out an active vendor problem before debugging internally. Returns a
+    per-vendor table (OK / DEGRADED / OUTAGE / UNREACHABLE) and a DIAGNOSTIC
+    SUMMARY naming any vendor with an active issue.
+  tags: 'diagnostic'
+  loglevel: INFO
+  options:
+    - name: vendor
+      description: Check all vendors, or re-check a single one.
+      required: false
+      value: all
+      enforced: true
+      values: [all, slack, zoom, github, jira, google-workspace, cloudflare, datadog, stripe, twilio, openai]
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          vendor="@option.vendor@"
+          tmpdir=$(mktemp -d); trap 'rm -rf "$tmpdir"' EXIT
+
+          vendors="slack|slack|https://slack-status.com/api/v2.0.0/current
+          zoom|statuspage|https://status.zoom.us/api/v2/status.json
+          github|statuspage|https://www.githubstatus.com/api/v2/status.json
+          jira|statuspage|https://jira-software.status.atlassian.com/api/v2/status.json
+          google-workspace|google|https://www.google.com/appsstatus/dashboard/incidents.json
+          cloudflare|statuspage|https://www.cloudflarestatus.com/api/v2/status.json
+          datadog|statuspage|https://status.datadoghq.com/api/v2/status.json
+          stripe|statuspage|https://www.stripestatus.com/api/v2/status.json
+          twilio|statuspage|https://status.twilio.com/api/v2/status.json
+          openai|statuspage|https://status.openai.com/api/v2/status.json"
+
+          check_one() {
+            slug="$1"; type="$2"; url="$3"; out="$4"
+            body=$(curl -sSL -m 6 "$url" 2>/dev/null)
+            if [ -z "$body" ]; then echo "UNREACHABLE|no response from status API" > "$out"; return; fi
+            case "$type" in
+              statuspage)
+                ind=$(echo "$body" | jq -r '.status.indicator // empty' 2>/dev/null)
+                desc=$(echo "$body" | jq -r '.status.description // ""' 2>/dev/null)
+                case "$ind" in
+                  none) echo "OK|$desc" > "$out";;
+                  minor) echo "DEGRADED|$desc" > "$out";;
+                  major|critical) echo "OUTAGE|$desc" > "$out";;
+                  *) echo "UNREACHABLE|unexpected response format" > "$out";;
+                esac;;
+              slack)
+                st=$(echo "$body" | jq -r '.status // empty' 2>/dev/null)
+                if [ "$st" = "ok" ]; then
+                  echo "OK|no active incidents" > "$out"
+                elif [ -n "$st" ]; then
+                  n=$(echo "$body" | jq -r '.active_incidents | length' 2>/dev/null)
+                  title=$(echo "$body" | jq -r '.active_incidents[0].title // "active incident"' 2>/dev/null)
+                  echo "DEGRADED|$n active incident(s): $title" > "$out"
+                else
+                  echo "UNREACHABLE|unexpected response format" > "$out"
+                fi;;
+              google)
+                open=$(echo "$body" | jq -r '[.[] | select(.end == null or .end == "")] | length' 2>/dev/null)
+                if [ "$open" = "0" ]; then
+                  echo "OK|no open incidents" > "$out"
+                elif [ -n "$open" ] && [ "$open" != "null" ]; then
+                  title=$(echo "$body" | jq -r '[.[] | select(.end == null or .end == "")] | sort_by(.begin) | last | .external_desc // "open incident"' 2>/dev/null | head -c 90)
+                  echo "DEGRADED|$open open incident(s): $title" > "$out"
+                else
+                  echo "UNREACHABLE|unexpected response format" > "$out"
+                fi;;
+            esac
+          }
+
+          # Fetch all selected vendors in parallel (worst case ~ one curl timeout).
+          while IFS='|' read -r slug type url; do
+            slug=$(echo "$slug" | tr -d ' ')
+            [ -z "$slug" ] && continue
+            [ "$vendor" != "all" ] && [ "$vendor" != "$slug" ] && continue
+            check_one "$slug" "$type" "$url" "$tmpdir/$slug" &
+          done <<< "$vendors"
+          wait
+
+          okc=0; degraded=""; outage=""; unreachable=""
+          printf "%-18s %-12s %s\n" "vendor" "status" "detail"
+          printf "%-18s %-12s %s\n" "------" "------" "------"
+          while IFS='|' read -r slug type url; do
+            slug=$(echo "$slug" | tr -d ' ')
+            [ -z "$slug" ] && continue
+            [ "$vendor" != "all" ] && [ "$vendor" != "$slug" ] && continue
+            IFS='|' read -r st detail < "$tmpdir/$slug"
+            printf "%-18s %-12s %s\n" "$slug" "$st" "$detail"
+            case "$st" in
+              OK) okc=$((okc+1));;
+              DEGRADED) degraded="$degraded $slug";;
+              OUTAGE) outage="$outage $slug";;
+              UNREACHABLE) unreachable="$unreachable $slug";;
+            esac
+          done <<< "$vendors"
+
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          if [ -n "$outage" ] || [ -n "$degraded" ]; then
+            detail="active vendor issues -"
+            [ -n "$outage" ] && detail="$detail OUTAGE:${outage}"
+            [ -n "$degraded" ] && detail="$detail DEGRADED:${degraded}"
+            [ -n "$unreachable" ] && detail="$detail (unreachable:${unreachable})"
+            echo "result: unhealthy"
+            echo "detail: $detail"
+          elif [ "$okc" -eq 0 ]; then
+            echo "result: error"
+            echo "detail: no vendor status API reachable - likely a local egress problem, not simultaneous vendor outages"
+          else
+            detail="all $okc checked vendor(s) reporting normal operations"
+            [ -n "$unreachable" ] && detail="$detail (no evidence for:${unreachable} - status API unreachable)"
+            echo "result: healthy"
+            echo "detail: $detail"
+          fi
