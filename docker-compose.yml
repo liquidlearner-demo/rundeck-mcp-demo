@@ -1,0 +1,66 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: rundeck-postgres
+    environment:
+      POSTGRES_DB: rundeck
+      POSTGRES_USER: rundeck
+      POSTGRES_PASSWORD: rundeck
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rundeck -d rundeck"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  rundeck:
+    build:
+      context: .
+      dockerfile: rundeck.Dockerfile
+    image: rundeck-with-jq:6.0.1
+    container_name: rundeck
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "4440:4440"
+    environment:
+      RUNDECK_GRAILS_URL: http://localhost:4440
+      RUNDECK_DATABASE_DRIVER: org.postgresql.Driver
+      RUNDECK_DATABASE_URL: jdbc:postgresql://postgres:5432/rundeck
+      RUNDECK_DATABASE_USERNAME: rundeck
+      RUNDECK_DATABASE_PASSWORD: rundeck
+    volumes:
+      - rundeck_data:/home/rundeck/server/data
+      - rundeck_logs:/home/rundeck/var/logs
+    restart: unless-stopped
+
+  # HTTP bridge: exposes the stdio Rundeck MCP server over streamable-HTTP at
+  # http://localhost:8800/mcp so remote MCP clients (e.g. the incident.io connector)
+  # can attach to it. Talks to Rundeck over the compose network as http://rundeck:4440.
+  mcp-gateway:
+    build:
+      context: .
+      dockerfile: mcp-gateway.Dockerfile
+    image: rundeck-mcp-gateway:local
+    container_name: rundeck-mcp-gateway
+    depends_on:
+      - rundeck
+    ports:
+      - "8800:8800"
+    environment:
+      RUNDECK_URL: http://rundeck:4440
+      RUNDECK_API_TOKEN: ${RUNDECK_API_TOKEN:?set RUNDECK_API_TOKEN in .env}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8800/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  rundeck_data:
+  rundeck_logs:

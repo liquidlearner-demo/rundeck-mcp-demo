@@ -1,0 +1,56 @@
+- name: dependency-connectivity
+  group: diagnostics
+  description: >-
+    Check whether a named dependency is reachable from the Rundeck node: opens a
+    TCP connection to its host:port and, for HTTP services, checks /healthz. Use
+    to confirm or rule out a network / "dependency down" hypothesis. Returns
+    reachability and connect time with a DIAGNOSTIC SUMMARY.
+  tags: 'diagnostic'
+  loglevel: INFO
+  options:
+    - name: target
+      description: Dependency to test connectivity to.
+      required: true
+      value: paylinity-provider
+      enforced: true
+      values: [paylinity-provider, postgres, catalog-service, payments-service, gateway]
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          target="@option.target@"
+          host="host.docker.internal"; http=1
+          case "$target" in
+            gateway) port=8080;;
+            catalog-service) port=8081;;
+            payments-service) port=8083;;
+            paylinity-provider) port=8085;;
+            postgres) port=5432; http=0;;
+            *) echo "=== DIAGNOSTIC SUMMARY ==="; echo "result: error"; echo "detail: unknown target $target"; exit 0;;
+          esac
+          echo "target: $target ($host:$port)"
+          start=$(date +%s.%N)
+          if timeout 5 bash -c "exec 3<>/dev/tcp/$host/$port" 2>/dev/null; then
+            end=$(date +%s.%N); ms=$(awk -v a="$start" -v b="$end" 'BEGIN{printf "%.0f",(b-a)*1000}')
+            exec 3>&- 2>/dev/null || true
+            echo "tcp: connected in ${ms} ms"; tcp_ok=1
+          else
+            echo "tcp: connection failed"; tcp_ok=0
+          fi
+          hc=""
+          if [ "$http" = "1" ] && [ "$tcp_ok" = "1" ]; then
+            hc=$(curl -sS -m 6 -o /dev/null -w "%{http_code}" "http://$host:$port/healthz" 2>/dev/null || echo "000")
+            echo "healthz: HTTP $hc"
+          fi
+          if [ "$tcp_ok" != "1" ]; then
+            result="unhealthy"; detail="$target unreachable (TCP connect to $host:$port failed)"
+          elif [ "$http" = "1" ] && [ "$hc" != "200" ]; then
+            result="unhealthy"; detail="$target TCP up but /healthz returned $hc"
+          else
+            result="healthy"; detail="$target reachable at $host:$port${hc:+ (healthz $hc)}"
+          fi
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: $result"
+          echo "detail: $detail"

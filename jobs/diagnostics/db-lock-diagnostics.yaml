@@ -1,0 +1,39 @@
+- name: db-lock-diagnostics
+  group: diagnostics
+  description: >-
+    Check PostgreSQL for lock contention and long-running transactions using the
+    postgres-exporter metrics in Prometheus: backends blocked waiting on a lock,
+    age of the oldest open transaction, and count of transactions over 60s. Use
+    when queries stall, a service's DB pool saturates, or a blocked-queries /
+    long-running-transaction alert fires. Returns the figures and a DIAGNOSTIC SUMMARY.
+  tags: 'diagnostic'
+  loglevel: INFO
+  options: []
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          PROM="http://host.docker.internal:9090"
+          q() { curl -sG -m 10 "$PROM/api/v1/query" --data-urlencode "query=$1" | jq -r '.data.result[0].value[1] // "NaN"'; }
+          blocked=$(q "pg_blocked_waiting_on_lock")
+          oldest=$(q "pg_long_running_txn_oldest_seconds")
+          over60=$(q "pg_long_running_txn_over_60s")
+          if [ "$blocked" = "NaN" ] && [ "$oldest" = "NaN" ]; then
+            echo "=== DIAGNOSTIC SUMMARY ==="; echo "result: error"; echo "detail: no postgres lock metrics (Prometheus unreachable or exporter down)"; exit 0
+          fi
+          nb=$(awk -v x="$blocked" 'BEGIN{ if(x=="NaN"){print 0}else{printf "%.0f",x} }')
+          no=$(awk -v x="$oldest" 'BEGIN{ if(x=="NaN"){print 0}else{printf "%.0f",x} }')
+          n6=$(awk -v x="$over60" 'BEGIN{ if(x=="NaN"){print 0}else{printf "%.0f",x} }')
+          echo "blocked_backends_waiting_on_lock: $nb"
+          echo "oldest_open_transaction_seconds: $no"
+          echo "transactions_over_60s: $n6"
+          if [ "$nb" -gt 0 ] || [ "$no" -gt 60 ]; then
+            result="unhealthy"; detail="postgres lock contention: $nb blocked, oldest txn ${no}s, ${n6} txns >60s"
+          else
+            result="healthy"; detail="postgres no lock contention (0 blocked, oldest txn ${no}s)"
+          fi
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: $result"
+          echo "detail: $detail"

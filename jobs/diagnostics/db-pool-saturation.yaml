@@ -1,0 +1,55 @@
+- name: db-pool-saturation
+  group: diagnostics
+  description: >-
+    Measure database connection-pool utilisation for a service from Prometheus:
+    in-use vs total pooled connections plus p95 time spent waiting for a
+    connection. Use when a service is slow/erroring and DB pool exhaustion is
+    suspected (a downstream lock or long query can starve the pool). Returns
+    utilisation and wait time with a DIAGNOSTIC SUMMARY.
+  tags: 'diagnostic'
+  loglevel: INFO
+  options:
+    - name: service
+      description: Service whose DB pool to inspect.
+      required: true
+      value: checkout-service
+      enforced: true
+      values: [checkout-service, catalog-service]
+    - name: window_minutes
+      description: Look-back window for the connection-wait percentile.
+      required: false
+      value: '5'
+    - name: saturation_threshold
+      description: In-use/total ratio (0-1) above which result is unhealthy.
+      required: false
+      value: '0.8'
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          svc="@option.service@"; w="@option.window_minutes@"; thr="@option.saturation_threshold@"
+          PROM="http://host.docker.internal:9090"
+          q() { curl -sG -m 10 "$PROM/api/v1/query" --data-urlencode "query=$1" | jq -r '.data.result[0].value[1] // "NaN"'; }
+          inuse=$(q "sum without(state)(db_connections_open{service=\"$svc\",state=\"in_use\"})")
+          total=$(q "sum without(state)(db_connections_open{service=\"$svc\"})")
+          waitp95=$(q "1000 * histogram_quantile(0.95, sum by (le)(rate(db_connection_wait_seconds_bucket{service=\"$svc\"}[${w}m])))")
+          if [ "$total" = "NaN" ] || [ "$inuse" = "NaN" ]; then
+            echo "=== DIAGNOSTIC SUMMARY ==="; echo "result: error"; echo "detail: no DB pool metrics for $svc (Prometheus unreachable or metric absent)"; exit 0
+          fi
+          ratio=$(awk -v a="$inuse" -v b="$total" 'BEGIN{ if(b+0==0){print 0} else {printf "%.2f", a/b} }')
+          waitms=$(awk -v x="$waitp95" 'BEGIN{ if(x=="NaN"){print "n/a"} else {printf "%.0f", x} }')
+          echo "service: $svc"
+          echo "connections_in_use: $(awk -v x="$inuse" 'BEGIN{printf "%.0f",x}') / $(awk -v x="$total" 'BEGIN{printf "%.0f",x}')"
+          echo "utilisation: $ratio (threshold $thr)"
+          echo "connection_wait_p95: ${waitms} ms"
+          over=$(awk -v a="$ratio" -v b="$thr" 'BEGIN{print (a+0>b+0)?1:0}')
+          if [ "$over" = "1" ]; then
+            result="unhealthy"; detail="$svc DB pool ${ratio} utilised (>= ${thr}); wait p95 ${waitms}ms - pool saturation"
+          else
+            result="healthy"; detail="$svc DB pool ${ratio} utilised within ${thr}; wait p95 ${waitms}ms"
+          fi
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: $result"
+          echo "detail: $detail"

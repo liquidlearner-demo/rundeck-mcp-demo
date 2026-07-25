@@ -1,0 +1,45 @@
+- name: recent-restarts
+  group: diagnostics
+  description: >-
+    Detect whether a service process restarted recently (e.g. a deploy or crash)
+    by reading its uptime from Prometheus (time since process start). Use as a
+    "did something just change?" check early in an investigation. Returns uptime
+    and a DIAGNOSTIC SUMMARY that flags a restart within the threshold window.
+  tags: 'diagnostic'
+  loglevel: INFO
+  options:
+    - name: service
+      description: Service to check for a recent restart.
+      required: true
+      value: checkout-service
+      enforced: true
+      values: [gateway, catalog-service, checkout-service, payments-service]
+    - name: threshold_minutes
+      description: Uptime under this many minutes is flagged as a recent restart.
+      required: false
+      value: '15'
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          svc="@option.service@"; thr="@option.threshold_minutes@"
+          PROM="http://host.docker.internal:9090"
+          q() { curl -sG -m 10 "$PROM/api/v1/query" --data-urlencode "query=$1" | jq -r '.data.result[0].value[1] // "NaN"'; }
+          uptime_s=$(q "time() - process_start_time_seconds{job=\"$svc\"}")
+          if [ "$uptime_s" = "NaN" ]; then
+            echo "=== DIAGNOSTIC SUMMARY ==="; echo "result: error"; echo "detail: no uptime metric for $svc (Prometheus unreachable or target down)"; exit 0
+          fi
+          mins=$(awk -v x="$uptime_s" 'BEGIN{printf "%.1f", x/60}')
+          echo "service: $svc"
+          echo "uptime: ${mins} minutes (threshold ${thr}m)"
+          recent=$(awk -v a="$uptime_s" -v b="$thr" 'BEGIN{print (a/60 < b+0)?1:0}')
+          if [ "$recent" = "1" ]; then
+            result="unhealthy"; detail="$svc restarted ${mins}m ago (< ${thr}m) - possible recent deploy/crash"
+          else
+            result="healthy"; detail="$svc stable, up ${mins}m (no restart within ${thr}m)"
+          fi
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: $result"
+          echo "detail: $detail"

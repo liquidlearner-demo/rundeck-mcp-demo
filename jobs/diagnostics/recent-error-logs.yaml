@@ -1,0 +1,62 @@
+- name: recent-error-logs
+  group: diagnostics
+  description: >-
+    Fetch recent error/warn log lines for a service from Loki over a look-back
+    window. Use to gather qualitative evidence (panics, stack traces, upstream
+    failures) that metrics alone don't show. Returns a count and the most recent
+    messages, then a DIAGNOSTIC SUMMARY.
+  tags: 'diagnostic'
+  loglevel: INFO
+  options:
+    - name: service
+      description: Service whose logs to search.
+      required: true
+      value: checkout-service
+      enforced: true
+      values: [gateway, catalog-service, checkout-service, payments-service, storefront, postgres]
+    - name: window_minutes
+      description: Look-back window in minutes.
+      required: false
+      value: '10'
+    - name: max_lines
+      description: Maximum log lines to return.
+      required: false
+      value: '20'
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          svc="@option.service@"; w="@option.window_minutes@"; max="@option.max_lines@"
+          LOKI="http://host.docker.internal:3100"
+          now=$(date +%s)
+          end="${now}000000000"
+          start="$(( now - w*60 ))000000000"
+          query="{service=\"$svc\", level=~\"error|warn\"}"
+          resp=$(curl -sG -m 12 "$LOKI/loki/api/v1/query_range" \
+            --data-urlencode "query=$query" \
+            --data-urlencode "start=$start" \
+            --data-urlencode "end=$end" \
+            --data-urlencode "limit=$max" \
+            --data-urlencode "direction=backward")
+          if [ "$(echo "$resp" | jq -r .status 2>/dev/null)" != "success" ]; then
+            echo "=== DIAGNOSTIC SUMMARY ==="; echo "result: error"; echo "detail: could not query Loki at $LOKI"; exit 0
+          fi
+          count=$(echo "$resp" | jq '[.data.result[].values[]] | length')
+          echo "service: $svc  window: ${w}m  matches: $count (showing up to $max)"
+          echo "----"
+          echo "$resp" | jq -r '.data.result[].values[][1]' 2>/dev/null | head -n "$max" | while IFS= read -r line; do
+            parsed=$(echo "$line" | jq -r '"[\(.level // "?")] \(.msg // .)"' 2>/dev/null)
+            if [ -n "$parsed" ] && [ "$parsed" != "null" ]; then echo "$parsed"; else echo "$line"; fi
+          done
+          echo "----"
+          top=$(echo "$resp" | jq -r '.data.result[].values[][1]' 2>/dev/null | head -n 1 | jq -r '.msg // .' 2>/dev/null)
+          if [ "${count:-0}" -gt 0 ] 2>/dev/null; then
+            result="unhealthy"; detail="$svc has $count error/warn logs in ${w}m; most recent: ${top:0:120}"
+          else
+            result="healthy"; detail="$svc has no error/warn logs in the last ${w}m"
+          fi
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: $result"
+          echo "detail: $detail"

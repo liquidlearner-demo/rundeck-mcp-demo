@@ -1,0 +1,50 @@
+- name: service-health-probe
+  group: diagnostics
+  description: >-
+    Probe a service's /healthz and /readyz HTTP endpoints to confirm it is up and
+    ready to serve. Use as a first check when an alert or hypothesis suggests a
+    service is down, crash-looping, or not serving. Returns HTTP status codes and
+    response time, then a DIAGNOSTIC SUMMARY of healthy/unhealthy.
+  tags: 'diagnostic'
+  loglevel: INFO
+  options:
+    - name: service
+      description: Which service to probe.
+      required: true
+      value: gateway
+      enforced: true
+      values: [gateway, catalog-service, checkout-service, payments-service, paylinity-provider]
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          service="@option.service@"
+          case "$service" in
+            gateway) port=8080;;
+            catalog-service) port=8081;;
+            checkout-service) port=8082;;
+            payments-service) port=8083;;
+            paylinity-provider) port=8085;;
+            *) echo "=== DIAGNOSTIC SUMMARY ==="; echo "result: error"; echo "detail: unknown service $service"; exit 0;;
+          esac
+          base="http://host.docker.internal:$port"
+          probe() { curl -sS -m 8 -o /dev/null -w "%{http_code} %{time_total}s" "$base$1" 2>/dev/null || echo "000 -"; }
+          echo "Probing $service at $base"
+          h=$(probe /healthz); echo "/healthz -> $h"
+          hcode=$(echo "$h" | awk '{print $1}')
+          if [ "$service" = "paylinity-provider" ]; then
+            rcode=200; echo "/readyz  -> n/a for $service"
+          else
+            r=$(probe /readyz); echo "/readyz  -> $r"; rcode=$(echo "$r" | awk '{print $1}')
+          fi
+          result="healthy"; detail="$service healthy (healthz=$hcode readyz=$rcode)"
+          if [ "$hcode" = "000" ]; then
+            result="error"; detail="$service unreachable at $base (no HTTP response)"
+          elif [ "$hcode" != "200" ] || [ "$rcode" != "200" ]; then
+            result="unhealthy"; detail="$service not healthy (healthz=$hcode readyz=$rcode)"
+          fi
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: $result"
+          echo "detail: $detail"

@@ -1,0 +1,5 @@
+# Secrets
+.env
+
+# Local tool state
+.claude/

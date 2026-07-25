@@ -1,0 +1,52 @@
+- name: service-latency
+  group: diagnostics
+  description: >-
+    Report p50/p95/p99 inbound HTTP latency for a service over a recent window
+    from Prometheus histograms. Use when investigating slowness or a latency
+    alert. Returns the percentiles in milliseconds and a DIAGNOSTIC SUMMARY that
+    flags unhealthy when p95 exceeds the threshold.
+  tags: 'diagnostic'
+  loglevel: INFO
+  options:
+    - name: service
+      description: Service to measure.
+      required: true
+      value: gateway
+      enforced: true
+      values: [gateway, catalog-service, checkout-service, payments-service]
+    - name: window_minutes
+      description: Look-back window in minutes.
+      required: false
+      value: '5'
+    - name: p95_threshold_ms
+      description: p95 latency (ms) above which result is unhealthy.
+      required: false
+      value: '1000'
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          svc="@option.service@"; w="@option.window_minutes@"; thr="@option.p95_threshold_ms@"
+          PROM="http://host.docker.internal:9090"
+          ql() { echo "1000 * histogram_quantile($1, sum by (le)(rate(http_request_duration_seconds_bucket{service=\"$svc\"}[${w}m])))"; }
+          q() { curl -sG -m 10 "$PROM/api/v1/query" --data-urlencode "query=$1" | jq -r '.data.result[0].value[1] // "NaN"'; }
+          p50=$(q "$(ql 0.50)"); p95=$(q "$(ql 0.95)"); p99=$(q "$(ql 0.99)")
+          if [ "$p95" = "NaN" ] && [ "$p50" = "NaN" ]; then
+            echo "=== DIAGNOSTIC SUMMARY ==="; echo "result: error"; echo "detail: no latency data for $svc (Prometheus unreachable or no traffic)"; exit 0
+          fi
+          r() { awk -v x="$1" 'BEGIN{ if(x=="NaN"){print "n/a"} else {printf "%.0f", x} }'; }
+          echo "service: $svc  window: ${w}m"
+          echo "p50: $(r "$p50") ms"
+          echo "p95: $(r "$p95") ms (threshold ${thr} ms)"
+          echo "p99: $(r "$p99") ms"
+          over=$(awk -v a="$p95" -v b="$thr" 'BEGIN{ if(a=="NaN"){print 0} else {print (a+0>b+0)?1:0} }')
+          if [ "$over" = "1" ]; then
+            result="unhealthy"; detail="$svc p95 latency $(r "$p95")ms over ${w}m exceeds ${thr}ms"
+          else
+            result="healthy"; detail="$svc p95 latency $(r "$p95")ms over ${w}m within ${thr}ms"
+          fi
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: $result"
+          echo "detail: $detail"

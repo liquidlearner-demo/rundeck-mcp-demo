@@ -1,0 +1,55 @@
+- name: service-error-rate
+  group: diagnostics
+  description: >-
+    Compute the HTTP 5xx error rate for a service over a recent window using
+    Prometheus. Use when investigating elevated errors or a "high error rate"
+    alert to quantify severity and confirm which service is emitting 5xx. Returns
+    error %, request rate, and a DIAGNOSTIC SUMMARY.
+  tags: 'diagnostic'
+  loglevel: INFO
+  options:
+    - name: service
+      description: Service to measure (must be a Prometheus-scraped app service).
+      required: true
+      value: gateway
+      enforced: true
+      values: [gateway, catalog-service, checkout-service, payments-service]
+    - name: window_minutes
+      description: Look-back window in minutes.
+      required: false
+      value: '5'
+    - name: error_threshold_percent
+      description: Error % above which the result is unhealthy.
+      required: false
+      value: '5'
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          svc="@option.service@"; w="@option.window_minutes@"; thr="@option.error_threshold_percent@"
+          PROM="http://host.docker.internal:9090"
+          q() { curl -sG -m 10 "$PROM/api/v1/query" --data-urlencode "query=$1"; }
+          errq="100 * sum(rate(http_request_duration_seconds_count{service=\"$svc\",status_code=~\"5..\"}[${w}m])) / clamp_min(sum(rate(http_request_duration_seconds_count{service=\"$svc\"}[${w}m])),0.001)"
+          rateq="sum(rate(http_request_duration_seconds_count{service=\"$svc\"}[${w}m]))"
+          eresp=$(q "$errq"); rresp=$(q "$rateq")
+          if [ "$(echo "$eresp" | jq -r .status 2>/dev/null)" != "success" ]; then
+            echo "=== DIAGNOSTIC SUMMARY ==="; echo "result: error"; echo "detail: could not query Prometheus at $PROM"; exit 0
+          fi
+          errpct=$(echo "$eresp" | jq -r '.data.result[0].value[1] // "0"')
+          rps=$(echo "$rresp" | jq -r '.data.result[0].value[1] // "0"')
+          errpct_r=$(awk -v x="$errpct" 'BEGIN{printf "%.2f",x}')
+          rps_r=$(awk -v x="$rps" 'BEGIN{printf "%.2f",x}')
+          echo "service: $svc  window: ${w}m"
+          echo "request_rate: ${rps_r} req/s"
+          echo "error_rate: ${errpct_r}% (threshold ${thr}%)"
+          over=$(awk -v a="$errpct" -v b="$thr" 'BEGIN{print (a+0>b+0)?1:0}')
+          if [ "$over" = "1" ]; then
+            result="unhealthy"; detail="$svc 5xx error rate ${errpct_r}% over ${w}m exceeds ${thr}% (${rps_r} req/s)"
+          else
+            result="healthy"; detail="$svc 5xx error rate ${errpct_r}% over ${w}m within ${thr}% (${rps_r} req/s)"
+          fi
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: $result"
+          echo "detail: $detail"

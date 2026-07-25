@@ -1,0 +1,59 @@
+- name: upstream-latency
+  group: diagnostics
+  description: >-
+    Break down a service's outbound (upstream) call latency by dependency using
+    Prometheus, to tell whether slowness or errors originate downstream. Essential
+    for deciding "is it us or a dependency". Returns p95 per upstream and a
+    DIAGNOSTIC SUMMARY naming the slowest dependency (e.g. an external provider).
+  tags: 'diagnostic'
+  loglevel: INFO
+  options:
+    - name: service
+      description: The calling service whose upstream calls to inspect.
+      required: true
+      value: payments-service
+      enforced: true
+      values: [gateway, checkout-service, payments-service]
+    - name: window_minutes
+      description: Look-back window in minutes.
+      required: false
+      value: '5'
+    - name: p95_threshold_ms
+      description: Upstream p95 (ms) above which result is unhealthy.
+      required: false
+      value: '1000'
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          svc="@option.service@"; w="@option.window_minutes@"; thr="@option.p95_threshold_ms@"
+          PROM="http://host.docker.internal:9090"
+          query="1000 * histogram_quantile(0.95, sum by (upstream,le)(rate(upstream_request_duration_seconds_bucket{service=\"$svc\"}[${w}m])))"
+          resp=$(curl -sG -m 10 "$PROM/api/v1/query" --data-urlencode "query=$query")
+          if [ "$(echo "$resp" | jq -r .status 2>/dev/null)" != "success" ]; then
+            echo "=== DIAGNOSTIC SUMMARY ==="; echo "result: error"; echo "detail: could not query Prometheus at $PROM"; exit 0
+          fi
+          n=$(echo "$resp" | jq '.data.result | length')
+          if [ "$n" = "0" ]; then
+            echo "service: $svc  window: ${w}m"; echo "no upstream calls recorded"
+            echo "=== DIAGNOSTIC SUMMARY ==="; echo "result: healthy"; echo "detail: $svc made no upstream calls in ${w}m (nothing to flag)"; exit 0
+          fi
+          echo "service: $svc  window: ${w}m  (p95 per upstream, threshold ${thr} ms)"
+          worst=""; worstv=0
+          while IFS=$'\t' read -r up val; do
+            ms=$(awk -v x="$val" 'BEGIN{printf "%.0f", x}')
+            echo "  $up: ${ms} ms"
+            if awk -v a="$val" -v b="$worstv" 'BEGIN{exit !(a+0>b+0)}'; then worstv="$val"; worst="$up"; fi
+          done < <(echo "$resp" | jq -r '.data.result[] | "\(.metric.upstream)\t\(.value[1])"')
+          worstms=$(awk -v x="$worstv" 'BEGIN{printf "%.0f", x}')
+          over=$(awk -v a="$worstv" -v b="$thr" 'BEGIN{print (a+0>b+0)?1:0}')
+          if [ "$over" = "1" ]; then
+            result="unhealthy"; detail="$svc slow upstream: $worst p95 ${worstms}ms exceeds ${thr}ms over ${w}m"
+          else
+            result="healthy"; detail="$svc upstream calls healthy (slowest $worst ${worstms}ms within ${thr}ms)"
+          fi
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: $result"
+          echo "detail: $detail"
