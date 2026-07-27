@@ -1,0 +1,137 @@
+# TEMPLATE jobs — modeled on the PagerDuty prompt library (FinOps).
+# Execution disabled: authoring examples for the incident.io agent.
+
+- name: resize-ec2-instance
+  group: finops
+  description: >-
+    TEMPLATE — ACTION job: change an EC2 instance's type with minimal
+    disruption (stop, modify, start, verify). Enforce the allowed target
+    types; pair with a change-approval gate.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: instance_id
+      description: EC2 instance ID, e.g. i-0abc123
+      required: true
+    - name: instance_type
+      description: Target instance type
+      required: true
+      enforced: true
+      values: [t3.medium, t3.large, m6i.large, m6i.xlarge, c6i.large]
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          id="@option.instance_id@"; type="@option.instance_type@"
+          before=$(aws ec2 describe-instances --instance-ids "$id" --query 'Reservations[0].Instances[0].InstanceType' --output text)
+          aws ec2 stop-instances --instance-ids "$id" && aws ec2 wait instance-stopped --instance-ids "$id"
+          aws ec2 modify-instance-attribute --instance-id "$id" --instance-type "{\"Value\":\"$type\"}"
+          aws ec2 start-instances --instance-ids "$id" && aws ec2 wait instance-running --instance-ids "$id"
+          echo "=== JOB SUMMARY ==="
+          echo "result: success"
+          echo "detail: $id resized $before -> $type and running"
+
+- name: remove-unused-elastic-ips
+  group: finops
+  description: >-
+    TEMPLATE — ACTION job: find Elastic IPs not associated with any instance
+    (billed while idle) and release them. Dry-run lists; release requires
+    mode=release.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: mode
+      description: List candidates, or actually release
+      required: true
+      value: dry-run
+      enforced: true
+      values: [dry-run, release]
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          mode="@option.mode@"
+          eips=$(aws ec2 describe-addresses --query 'Addresses[?AssociationId==null].AllocationId' --output text)
+          echo "unassociated EIPs: ${eips:-none}"
+          if [ "$mode" = "release" ] && [ -n "$eips" ]; then
+            for a in $eips; do aws ec2 release-address --allocation-id "$a" && echo "released $a"; done
+          fi
+          echo "=== JOB SUMMARY ==="
+          echo "result: success"
+          echo "detail: $mode - $(echo "$eips" | wc -w | tr -d ' ') unassociated EIP(s)"
+
+- name: remove-unused-lambda-functions
+  group: finops
+  description: >-
+    TEMPLATE — ACTION job: identify Lambda functions with no invocations in a
+    window (via CloudWatch metrics) and delete them after export. Dry-run by
+    default.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: idle_days
+      description: Consider functions idle after this many days without invocations
+      required: false
+      value: '90'
+    - name: mode
+      description: List candidates, or actually delete
+      required: true
+      value: dry-run
+      enforced: true
+      values: [dry-run, delete]
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          days="@option.idle_days@"; mode="@option.mode@"
+          for fn in $(aws lambda list-functions --query 'Functions[].FunctionName' --output text); do
+            inv=$(aws cloudwatch get-metric-statistics --namespace AWS/Lambda --metric-name Invocations \
+              --dimensions Name=FunctionName,Value="$fn" --statistics Sum --period $((days*86400)) \
+              --start-time "$(date -u -v-"${days}"d +%FT%TZ 2>/dev/null || date -u -d "-${days} days" +%FT%TZ)" \
+              --end-time "$(date -u +%FT%TZ)" --query 'Datapoints[0].Sum' --output text)
+            if [ "$inv" = "None" ] || [ "${inv%.*}" = "0" ]; then
+              echo "idle: $fn"
+              [ "$mode" = "delete" ] && aws lambda delete-function --function-name "$fn" && echo "deleted $fn"
+            fi
+          done
+          echo "=== JOB SUMMARY ==="
+          echo "result: success"
+          echo "detail: $mode - idle Lambda scan complete (${days}d window)"
+
+- name: remove-unused-vpcs
+  group: finops
+  description: >-
+    TEMPLATE — ACTION job: find VPCs with no running instances/ENIs and remove
+    them to cut complexity. High blast radius — dry-run only here; deletion
+    should stay a human-approved change.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: region
+      description: AWS region to scan
+      required: true
+      value: us-east-1
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          region="@option.region@"
+          for vpc in $(aws ec2 describe-vpcs --region "$region" --query 'Vpcs[?IsDefault==`false`].VpcId' --output text); do
+            enis=$(aws ec2 describe-network-interfaces --region "$region" --filters Name=vpc-id,Values="$vpc" --query 'length(NetworkInterfaces)')
+            [ "$enis" = "0" ] && echo "candidate (no ENIs): $vpc"
+          done
+          echo "=== JOB SUMMARY ==="
+          echo "result: success"
+          echo "detail: unused-VPC scan complete for $region (deletion intentionally not automated)"

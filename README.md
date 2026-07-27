@@ -125,6 +125,18 @@ analytics-query → `db-lock-diagnostics` + `db-pool-saturation`; promo-checkout
 > Note: `jobs/diagnostics/*.yaml` follow the conventions in `~/rundeck-nexus-extension` and can
 > be copied into that repo's `rundeck/jobs/diagnostics/` for source control.
 
+## Template library (`_Templates` project)
+
+The `_Templates` Rundeck project holds **33 sample jobs** modeled on the
+[PagerDuty prompt library](https://www.pagerduty.com/prompt-library/), grouped by category:
+diagnostics (8), container-management (6), database-management (4), storage-management (4),
+finops (4), automation (7). Definitions live in `jobs/templates/*.yaml` (one file per category).
+
+They are **authoring examples for the incident.io agent** — each is tagged `template` with
+`executionEnabled: false` (Rundeck refuses to run them). The agent's flow:
+`list_jobs(project="_Templates")` → `get_job_definition` → adapt the YAML → `create_job` into a
+real project.
+
 ## Where data lives
 
 | Volume         | Mount                          | Contents                        |

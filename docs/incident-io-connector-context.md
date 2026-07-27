@@ -13,6 +13,8 @@ check option schemas first with `get_job`. Every diagnostic ends with a
 `=== DIAGNOSTIC SUMMARY ===` block (`result:` / `detail:`) — that is the authoritative
 conclusion. To codify a new runbook (e.g. a PIR follow-up): `get_job_definition` on the
 closest existing job as a template, draft the YAML, propose it for human approval, then
-`create_job`. Duplicate detection is by `uuid`: strip it to create a copy, keep it with
-`dupe_option="update"` to modify. Author diagnostics only — read-only scripts, never
-remediation.
+`create_job`. The `_Templates` project holds a library of sample jobs by category
+(diagnostics, container/database/storage management, finops, automation) — execution
+disabled, read them as authoring examples. Duplicate detection is by `uuid`: strip it to
+create a copy, keep it with `dupe_option="update"` to modify. Author diagnostics only —
+read-only scripts, never remediation.

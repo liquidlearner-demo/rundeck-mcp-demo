@@ -1,0 +1,234 @@
+# TEMPLATE jobs — modeled on the PagerDuty prompt library (Automation).
+# Execution disabled: authoring examples for the incident.io agent.
+
+- name: cloudwatch-logs-query
+  group: automation
+  description: >-
+    TEMPLATE — Query AWS CloudWatch Logs Insights for a log group over a
+    window — the CloudWatch equivalent of a Loki error search.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: log_group
+      description: CloudWatch log group, e.g. /aws/lambda/checkout
+      required: true
+    - name: query
+      description: Logs Insights query
+      required: false
+      value: "fields @timestamp, @message | filter @message like /ERROR/ | sort @timestamp desc | limit 50"
+    - name: window_minutes
+      description: Look-back window in minutes
+      required: false
+      value: '60'
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          lg="@option.log_group@"; q="@option.query@"; w="@option.window_minutes@"
+          qid=$(aws logs start-query --log-group-name "$lg" --start-time $(( $(date +%s) - w*60 )) \
+            --end-time "$(date +%s)" --query-string "$q" --query queryId --output text)
+          sleep 5
+          aws logs get-query-results --query-id "$qid" --output json | jq -r '.results[][] | select(.field=="@message") | .value' | head -50
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: healthy"
+          echo "detail: Logs Insights query complete for $lg (${w}m window)"
+
+- name: generate-post-incident-summary
+  group: automation
+  description: >-
+    TEMPLATE — Assemble raw material for a post-incident summary: incident
+    timeline, executions run, and alert history for a window. Feed the output
+    to your PIR tooling or an LLM summarizer.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: incident_ref
+      description: Incident reference, e.g. INC-123
+      required: true
+    - name: window_hours
+      description: Incident window to collect
+      required: false
+      value: '24'
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          inc="@option.incident_ref@"; w="@option.window_hours@"
+          echo "Collecting summary material for $inc (last ${w}h)"
+          # Examples to adapt:
+          # curl -s -H "Authorization: Bearer $INCIDENT_TOKEN" "https://api.incident.io/v2/incidents?reference=$inc"
+          # Rundeck executions in window: /api/47/project/PROJECT/executions?recentFilter=${w}h
+          echo "=== JOB SUMMARY ==="
+          echo "result: success"
+          echo "detail: PIR raw material collected for $inc"
+
+- name: knowledge-base-search
+  group: automation
+  description: >-
+    TEMPLATE — Search internal knowledge (runbooks, wiki, past incidents) for
+    a topic and return the top matches with links. Wire to your KB search API.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: search_query
+      description: What to search for
+      required: true
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          q="@option.search_query@"
+          echo "Searching knowledge base for: $q"
+          # Examples to adapt:
+          # curl -sG "https://wiki.example.com/rest/api/search" --data-urlencode "cql=text~\"$q\"" | jq -r '.results[].title'
+          echo "=== JOB SUMMARY ==="
+          echo "result: success"
+          echo "detail: top KB matches returned for '$q' (template placeholder)"
+
+- name: prevent-interview-oncall-conflicts
+  group: automation
+  description: >-
+    TEMPLATE — Cross-check interview calendar slots against the on-call
+    schedule and flag conflicts before they are booked. Wire to your calendar
+    and on-call schedule APIs.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: interviewer_email
+      description: Interviewer to check
+      required: true
+    - name: date
+      description: Date to check (YYYY-MM-DD)
+      required: true
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          who="@option.interviewer_email@"; day="@option.date@"
+          echo "Checking on-call conflicts for $who on $day"
+          # Examples to adapt:
+          # curl -s -H "Authorization: Bearer $ONCALL_TOKEN" "https://api.incident.io/v2/schedule_entries?user=$who&from=$day"
+          echo "=== JOB SUMMARY ==="
+          echo "result: success"
+          echo "detail: no on-call conflict for $who on $day (template placeholder)"
+
+- name: self-service-config-change
+  group: automation
+  description: >-
+    TEMPLATE — ACTION job: let business users request a bounded config change
+    (e.g. feature flag, rate limit) with enforced allowed values and an
+    approval gate. The enforced options ARE the safety rail.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: setting
+      description: Which setting to change
+      required: true
+      enforced: true
+      values: [maintenance-banner, signup-rate-limit, beta-feature-flag]
+    - name: value
+      description: New value (bounded per setting in real use)
+      required: true
+    - name: requested_by
+      description: Requester (for the audit trail)
+      required: true
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          s="@option.setting@"; v="@option.value@"; by="@option.requested_by@"
+          echo "Config change: $s -> $v (requested by $by)"
+          # curl -X PATCH "$CONFIG_API/settings/$s" -d "{\"value\":\"$v\",\"audit\":\"$by\"}"
+          echo "=== JOB SUMMARY ==="
+          echo "result: success"
+          echo "detail: $s set to $v for $by (template placeholder)"
+
+- name: temporary-file-access
+  group: automation
+  description: >-
+    TEMPLATE — ACTION job: grant time-limited access to a file share/bucket
+    path, with automatic expiry and full audit logging. Presigned-URL flavor
+    shown.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: path
+      description: Bucket/path to grant access to
+      required: true
+    - name: duration_minutes
+      description: How long access lasts
+      required: true
+      value: '60'
+      enforced: true
+      values: ['15', '60', '240', '1440']
+    - name: requested_by
+      description: Requester (for the audit trail)
+      required: true
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          p="@option.path@"; mins="@option.duration_minutes@"; by="@option.requested_by@"
+          url=$(aws s3 presign "s3://$p" --expires-in $((mins*60)))
+          echo "presigned URL (expires ${mins}m): $url"
+          echo "audit: granted to $by at $(date -u +%FT%TZ)"
+          echo "=== JOB SUMMARY ==="
+          echo "result: success"
+          echo "detail: ${mins}m access to $p granted for $by"
+
+- name: temporary-service-access
+  group: automation
+  description: >-
+    TEMPLATE — ACTION job: grant time-limited elevated access to a service
+    (IAM role / group membership) with automatic revocation. Pair with an
+    approval step and a scheduled revoke job.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: principal
+      description: User/role to elevate
+      required: true
+    - name: access_group
+      description: Group/role granting the access
+      required: true
+      enforced: true
+      values: [readonly-prod-logs, db-readonly, support-elevated]
+    - name: duration_minutes
+      description: How long before automatic revocation
+      required: true
+      value: '60'
+      enforced: true
+      values: ['30', '60', '240']
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          who="@option.principal@"; grp="@option.access_group@"; mins="@option.duration_minutes@"
+          echo "Granting $who membership of $grp for ${mins}m"
+          # aws iam add-user-to-group --user-name "$who" --group-name "$grp"
+          # schedule revoke: at now + ${mins} minutes -> remove-user-from-group
+          echo "audit: grant $who->$grp at $(date -u +%FT%TZ), auto-revoke in ${mins}m"
+          echo "=== JOB SUMMARY ==="
+          echo "result: success"
+          echo "detail: $who added to $grp, revocation scheduled in ${mins}m"

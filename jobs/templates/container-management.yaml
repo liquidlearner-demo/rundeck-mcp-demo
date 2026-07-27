@@ -1,0 +1,208 @@
+# TEMPLATE jobs — modeled on the PagerDuty prompt library (Container Management).
+# Execution disabled: authoring examples for the incident.io agent.
+
+- name: check-pod-status-and-errors
+  group: container-management
+  description: >-
+    TEMPLATE — Report Kubernetes pod status for a namespace/deployment: phase,
+    restarts, recent events, and containers stuck in CrashLoopBackOff or
+    ImagePullBackOff. Requires kubectl context on the runner node.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: namespace
+      description: Kubernetes namespace
+      required: true
+      value: default
+    - name: selector
+      description: Label selector, e.g. app=checkout (blank = all pods)
+      required: false
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          ns="@option.namespace@"; sel="@option.selector@"
+          kubectl get pods -n "$ns" ${sel:+-l "$sel"} -o wide
+          echo "--- not ready / restarting ---"
+          kubectl get pods -n "$ns" ${sel:+-l "$sel"} --no-headers | awk '$2 !~ /^([0-9]+)\/\1$/ || $4 > 3'
+          echo "--- recent warning events ---"
+          kubectl get events -n "$ns" --field-selector type=Warning --sort-by=.lastTimestamp | tail -10
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: healthy"
+          echo "detail: pod status reported for $ns (flag CrashLoopBackOff/ImagePullBackOff rows)"
+
+- name: exec-command-in-docker-container
+  group: container-management
+  description: >-
+    TEMPLATE — Run a read-only command inside a running Docker container for
+    diagnostics (e.g. check a config file or process list). Constrain the
+    allowed commands via enforced values in real use.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: container
+      description: Container name or ID
+      required: true
+    - name: command
+      description: Read-only command to run inside the container
+      required: true
+      value: 'ps aux'
+      enforced: true
+      values: ['ps aux', 'env | sort', 'cat /etc/hosts', 'df -h']
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          c="@option.container@"; cmd="@option.command@"
+          docker exec "$c" sh -c "$cmd"
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: healthy"
+          echo "detail: ran '$cmd' in $c"
+
+- name: gke-cluster-connectivity
+  group: container-management
+  description: >-
+    TEMPLATE — Check GKE cluster health: control-plane reachability, node
+    readiness, and recent cluster events. Requires gcloud + kubectl auth on
+    the runner node.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: cluster
+      description: GKE cluster name
+      required: true
+    - name: region
+      description: GCP region/zone
+      required: true
+      value: us-central1
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          cluster="@option.cluster@"; region="@option.region@"
+          gcloud container clusters describe "$cluster" --region "$region" --format="value(status)"
+          kubectl get nodes -o wide
+          kubectl get nodes --no-headers | awk '$2 != "Ready"' && notready=1
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          if [ -n "$notready" ]; then echo "result: unhealthy"; echo "detail: cluster $cluster has NotReady nodes"
+          else echo "result: healthy"; echo "detail: $cluster control plane reachable, all nodes Ready"; fi
+
+- name: recent-pod-logs
+  group: container-management
+  description: >-
+    TEMPLATE — Fetch recent logs from a Kubernetes pod/deployment, optionally
+    filtered to errors. The kubectl equivalent of a Loki query when centralized
+    logging is unavailable.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: namespace
+      description: Kubernetes namespace
+      required: true
+      value: default
+    - name: workload
+      description: deployment/NAME or pod name
+      required: true
+    - name: lines
+      description: Number of log lines
+      required: false
+      value: '100'
+    - name: errors_only
+      description: Filter to error lines
+      required: false
+      value: 'false'
+      enforced: true
+      values: ['true', 'false']
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          ns="@option.namespace@"; w="@option.workload@"; n="@option.lines@"; eo="@option.errors_only@"
+          if [ "$eo" = "true" ]; then
+            kubectl logs -n "$ns" "$w" --tail="$n" --all-containers | grep -iE "error|panic|fatal" | tail -50
+          else
+            kubectl logs -n "$ns" "$w" --tail="$n" --all-containers
+          fi
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: healthy"
+          echo "detail: last $n lines fetched from $ns/$w (errors_only=$eo)"
+
+- name: scale-kubernetes-deployment
+  group: container-management
+  description: >-
+    TEMPLATE — ACTION job: scale a Kubernetes deployment to a target replica
+    count. Destructive-adjacent — gate with RBAC and keep max replicas
+    enforced. Record before/after state.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: namespace
+      description: Kubernetes namespace
+      required: true
+    - name: deployment
+      description: Deployment to scale
+      required: true
+    - name: replicas
+      description: Target replica count
+      required: true
+      enforced: true
+      values: ['1', '2', '3', '4', '5', '6', '8', '10']
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          ns="@option.namespace@"; d="@option.deployment@"; r="@option.replicas@"
+          before=$(kubectl get deploy -n "$ns" "$d" -o jsonpath='{.spec.replicas}')
+          kubectl scale deploy -n "$ns" "$d" --replicas="$r"
+          kubectl rollout status deploy -n "$ns" "$d" --timeout=120s
+          echo "=== JOB SUMMARY ==="
+          echo "result: success"
+          echo "detail: $ns/$d scaled $before -> $r replicas"
+
+- name: scaling-application-instances
+  group: container-management
+  description: >-
+    TEMPLATE — ACTION job: scale a non-Kubernetes application tier (ASG, VM
+    scale set, or docker compose replicas). Swap in the scaling command for
+    your platform; keep bounds enforced.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: application
+      description: Application/tier to scale
+      required: true
+    - name: instances
+      description: Target instance count
+      required: true
+      enforced: true
+      values: ['1', '2', '3', '4', '5']
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          app="@option.application@"; n="@option.instances@"
+          echo "Scaling $app to $n instances"
+          # Examples to adapt:
+          # aws autoscaling set-desired-capacity --auto-scaling-group-name "$app" --desired-capacity "$n"
+          # docker compose up -d --scale "$app=$n"
+          echo "=== JOB SUMMARY ==="
+          echo "result: success"
+          echo "detail: $app scaled to $n instances (template placeholder)"

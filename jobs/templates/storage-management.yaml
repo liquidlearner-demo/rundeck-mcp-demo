@@ -1,0 +1,147 @@
+# TEMPLATE jobs — modeled on the PagerDuty prompt library (Storage Management).
+# Execution disabled: authoring examples for the incident.io agent.
+
+- name: list-top-disk-consuming-files
+  group: storage-management
+  description: >-
+    TEMPLATE — Identify what is filling a disk: largest files and directories
+    under a path, plus filesystem usage. Safe read-only first step before any
+    cleanup action.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: path
+      description: Filesystem path to analyze
+      required: true
+      value: /var
+    - name: top_n
+      description: Number of entries to list
+      required: false
+      value: '15'
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          p="@option.path@"; n="@option.top_n@"
+          df -h "$p"
+          echo "--- largest directories ---"
+          du -xh "$p" 2>/dev/null | sort -rh | head -n "$n"
+          echo "--- largest files ---"
+          find "$p" -xdev -type f -size +100M -exec ls -lh {} \; 2>/dev/null | sort -k5 -rh | head -n "$n"
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          usage=$(df -P "$p" | awk 'NR==2 {gsub("%","",$5); print $5}')
+          if [ "${usage:-0}" -ge 85 ]; then echo "result: unhealthy"; echo "detail: $p at ${usage}% - top consumers listed above"
+          else echo "result: healthy"; echo "detail: $p at ${usage}% capacity"; fi
+
+- name: log-rotation-and-cleanup
+  group: storage-management
+  description: >-
+    TEMPLATE — ACTION job: reclaim space by rotating and pruning old logs
+    under a path. Dry-run by default; deletion requires explicit mode=delete.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: log_path
+      description: Directory containing logs
+      required: true
+      value: /var/log
+    - name: older_than_days
+      description: Prune files older than this many days
+      required: false
+      value: '30'
+    - name: mode
+      description: Show what would be removed, or actually delete
+      required: true
+      value: dry-run
+      enforced: true
+      values: [dry-run, delete]
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          p="@option.log_path@"; days="@option.older_than_days@"; mode="@option.mode@"
+          candidates=$(find "$p" -name "*.log*" -type f -mtime +"$days" 2>/dev/null)
+          echo "$candidates" | head -30
+          total=$(echo "$candidates" | xargs -r du -ch 2>/dev/null | tail -1 | awk '{print $1}')
+          if [ "$mode" = "delete" ]; then
+            echo "$candidates" | xargs -r rm -f
+            logrotate -f /etc/logrotate.conf 2>/dev/null || true
+          fi
+          echo "=== JOB SUMMARY ==="
+          echo "result: success"
+          echo "detail: $mode - $(echo "$candidates" | grep -c .) files (${total:-0}) older than ${days}d in $p"
+
+- name: provision-new-data-storage
+  group: storage-management
+  description: >-
+    TEMPLATE — ACTION job: provision a storage volume with standard, secure
+    configuration (encryption on, tagging, size bounds). AWS EBS flavor shown.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: size_gb
+      description: Volume size in GB
+      required: true
+      value: '100'
+      enforced: true
+      values: ['50', '100', '250', '500']
+    - name: availability_zone
+      description: Target AZ
+      required: true
+      value: us-east-1a
+    - name: owner_tag
+      description: Team that owns this volume (for cost attribution)
+      required: true
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          size="@option.size_gb@"; az="@option.availability_zone@"; owner="@option.owner_tag@"
+          aws ec2 create-volume --size "$size" --availability-zone "$az" --encrypted \
+            --tag-specifications "ResourceType=volume,Tags=[{Key=Owner,Value=$owner},{Key=ManagedBy,Value=rundeck}]" \
+            --output json | jq -r '.VolumeId' | sed 's/^/created: /'
+          echo "=== JOB SUMMARY ==="
+          echo "result: success"
+          echo "detail: ${size}GB encrypted volume provisioned in $az for $owner"
+
+- name: deprovision-unused-storage
+  group: storage-management
+  description: >-
+    TEMPLATE — ACTION job: find and remove unattached storage volumes to cut
+    cost and exposure. Lists candidates in dry-run; deletion requires
+    mode=delete and is limited to unattached volumes tagged ManagedBy=rundeck.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: mode
+      description: List candidates, or actually delete
+      required: true
+      value: dry-run
+      enforced: true
+      values: [dry-run, delete]
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          mode="@option.mode@"
+          vols=$(aws ec2 describe-volumes --filters Name=status,Values=available "Name=tag:ManagedBy,Values=rundeck" \
+            --query 'Volumes[].VolumeId' --output text)
+          echo "unattached rundeck-managed volumes: ${vols:-none}"
+          if [ "$mode" = "delete" ] && [ -n "$vols" ]; then
+            for v in $vols; do aws ec2 delete-volume --volume-id "$v" && echo "deleted $v"; done
+          fi
+          echo "=== JOB SUMMARY ==="
+          echo "result: success"
+          echo "detail: $mode - $(echo "$vols" | wc -w | tr -d ' ') candidate volume(s)"

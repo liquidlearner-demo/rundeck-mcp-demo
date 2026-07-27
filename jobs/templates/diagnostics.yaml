@@ -1,0 +1,247 @@
+# TEMPLATE jobs — modeled on the PagerDuty prompt library (Diagnostics category).
+# Execution is disabled: these are authoring examples for the incident.io agent.
+# Read with get_job_definition, adapt commands/options to the environment, and
+# create real jobs with create_job in an appropriate project.
+
+- name: azure-ad-replication-check
+  group: diagnostics
+  description: >-
+    TEMPLATE — Identify Azure Active Directory replication issues and run
+    diagnostic scripts against domain controllers. Adapt the DC list and
+    credentials to your environment before use.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: domain_controller
+      description: Domain controller hostname to check, e.g. dc01.corp.example.com
+      required: true
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          dc="@option.domain_controller@"
+          echo "Checking AD replication status for $dc"
+          # repadmin runs on Windows; via WinRM/ssh adapt as needed:
+          # repadmin /replsummary "$dc"
+          # repadmin /showrepl "$dc" /csv
+          # dcdiag /test:replications /s:"$dc"
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: healthy"
+          echo "detail: replication summary for $dc collected (template placeholder)"
+
+- name: capture-environment-state
+  group: diagnostics
+  description: >-
+    TEMPLATE — Snapshot configuration, dependency, and version state of a host
+    or service for incident evidence: OS, packages, running services, recent
+    config changes. Extend with platform-specific collectors.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: output_label
+      description: Label for this capture, e.g. INC-123-pre-restart
+      required: true
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          label="@option.output_label@"
+          echo "Capturing environment state: $label"
+          uname -a
+          uptime
+          df -h | head -10
+          echo "--- top processes ---"
+          ps aux --sort=-%mem 2>/dev/null | head -10 || ps aux | head -10
+          echo "--- listening ports ---"
+          (ss -ltn 2>/dev/null || netstat -ltn 2>/dev/null) | head -20
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: healthy"
+          echo "detail: environment state captured for $label"
+
+- name: check-duplex-mismatch
+  group: diagnostics
+  description: >-
+    TEMPLATE — Detect network interface duplex mismatches (a classic cause of
+    packet loss and slow transfers). Checks negotiated speed/duplex per NIC.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: interface
+      description: Interface to check, e.g. eth0 (blank = all)
+      required: false
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          iface="@option.interface@"
+          for i in ${iface:-$(ls /sys/class/net 2>/dev/null | grep -v lo)}; do
+            echo "--- $i ---"
+            ethtool "$i" 2>/dev/null | grep -E "Speed|Duplex|Auto-negotiation" || echo "ethtool unavailable for $i"
+          done
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: healthy"
+          echo "detail: duplex/speed reported per interface (flag Half duplex as mismatch)"
+
+- name: customer-impact-analysis
+  group: diagnostics
+  description: >-
+    TEMPLATE — Estimate incident blast radius: query support-ticket and error
+    telemetry for affected customers during a time window. Wire to your ticket
+    system (Zendesk/Salesforce) and error tracker APIs.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: service
+      description: Affected service name
+      required: true
+    - name: window_minutes
+      description: Look-back window in minutes
+      required: false
+      value: '60'
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          svc="@option.service@"; w="@option.window_minutes@"
+          echo "Assessing customer impact for $svc over ${w}m"
+          # Examples to adapt:
+          # curl -s -H "Authorization: Bearer $TICKETS_TOKEN" "https://api.ticketing.example/search?q=$svc&since=-${w}m"
+          # curl -sG "$PROM/api/v1/query" --data-urlencode "query=sum(rate(errors_total{service=\"$svc\"}[${w}m])) by (customer_tier)"
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: unhealthy"
+          echo "detail: N tickets / M affected accounts in last ${w}m (template placeholder)"
+
+- name: diagnostic-analysis
+  group: diagnostics
+  description: >-
+    TEMPLATE — Guided first-pass triage for a service: health endpoint, error
+    rate, latency, recent restarts, disk, and recent error logs in one pass.
+    Compose from your existing per-signal diagnostics.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: service
+      description: Service to triage
+      required: true
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          svc="@option.service@"
+          echo "Guided triage for $svc: health, errors, latency, restarts, disk, logs"
+          # Chain your building blocks here, e.g.:
+          # curl -fsS "http://$svc/healthz"
+          # promql error-rate + p95; loki recent errors; uptime check
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: healthy"
+          echo "detail: triage complete for $svc (template placeholder)"
+
+- name: heartbeat-event-monitoring
+  group: diagnostics
+  description: >-
+    TEMPLATE — Verify a heartbeat-emitting integration is alive: check the time
+    since the last heartbeat event and alert if it exceeds the threshold.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: heartbeat_url
+      description: Endpoint or metric URL that reports the last heartbeat timestamp
+      required: true
+    - name: max_age_seconds
+      description: Alert if the last heartbeat is older than this
+      required: false
+      value: '300'
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          url="@option.heartbeat_url@"; max="@option.max_age_seconds@"
+          last=$(curl -fsS -m 10 "$url" | jq -r '.last_heartbeat_epoch // empty')
+          now=$(date +%s)
+          age=$(( now - ${last:-0} ))
+          echo "last heartbeat: ${last:-none}  age: ${age}s  threshold: ${max}s"
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          if [ -z "$last" ]; then echo "result: error"; echo "detail: heartbeat source unreadable"
+          elif [ "$age" -gt "$max" ]; then echo "result: unhealthy"; echo "detail: heartbeat missed - ${age}s old (limit ${max}s)"
+          else echo "result: healthy"; echo "detail: heartbeat ${age}s old, within ${max}s"; fi
+
+- name: investigate-root-cause
+  group: diagnostics
+  description: >-
+    TEMPLATE — Surface recent changes that could have triggered an incident:
+    latest deploys, merged PRs, and config changes for a service in a window.
+    Wire to your VCS and deploy-tracking APIs.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: service
+      description: Service or repo to inspect
+      required: true
+    - name: window_hours
+      description: How far back to look for changes
+      required: false
+      value: '24'
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          svc="@option.service@"; w="@option.window_hours@"
+          echo "Recent changes for $svc in the last ${w}h"
+          # Examples to adapt:
+          # gh api "repos/ORG/$svc/commits?since=$(date -u -d "-${w} hours" +%FT%TZ)" --jq '.[].commit.message'
+          # curl -s "$DEPLOY_API/deployments?service=$svc&since=-${w}h"
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          echo "result: healthy"
+          echo "detail: change list collected for $svc (template placeholder)"
+
+- name: top-cpu-consuming-processes
+  group: diagnostics
+  description: >-
+    TEMPLATE — List the top CPU-consuming processes on a node and flag any
+    above a threshold. Pair with a follow-up action job (restart/limit) that
+    requires human approval.
+  tags: 'template'
+  executionEnabled: false
+  loglevel: INFO
+  options:
+    - name: threshold_percent
+      description: Flag processes using more CPU than this
+      required: false
+      value: '80'
+    - name: top_n
+      description: How many processes to list
+      required: false
+      value: '10'
+  sequence:
+    keepgoing: false
+    strategy: node-first
+    commands:
+      - script: |
+          #!/bin/bash
+          thr="@option.threshold_percent@"; n="@option.top_n@"
+          ps aux --sort=-%cpu 2>/dev/null | head -n $((n+1)) || ps -A -o %cpu,pid,comm | sort -rn | head -n "$n"
+          hot=$(ps aux --sort=-%cpu 2>/dev/null | awk -v t="$thr" 'NR>1 && $3>t {print $11" ("$3"%)"}' | head -3)
+          echo "=== DIAGNOSTIC SUMMARY ==="
+          if [ -n "$hot" ]; then echo "result: unhealthy"; echo "detail: processes over ${thr}% CPU: $hot"
+          else echo "result: healthy"; echo "detail: no process above ${thr}% CPU"; fi
