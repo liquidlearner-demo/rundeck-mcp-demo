@@ -137,6 +137,29 @@ They are **authoring examples for the incident.io agent** — each is tagged `te
 `list_jobs(project="_Templates")` → `get_job_definition` → adapt the YAML → `create_job` into a
 real project.
 
+## Second backend: AWX ("same skill, two backends")
+
+To prove the pattern isn't Rundeck-specific, **AWX** runs beside Rundeck and is exposed
+through a second MCP gateway with the **same tool names**, so the same incident.io skills
+drive either backend.
+
+- **AWX itself**: k3d cluster `awx` (k3s-in-Docker) + awx-operator; UI/API at
+  `http://localhost:8090` (NodePort 30080 mapped by k3d). Teardown: `k3d cluster delete awx`.
+- **Playbooks**: pulled from
+  [awx-demo-playbooks](https://github.com/liquidlearner-demo/awx-demo-playbooks) —
+  `vendor_status_check.yml` + `service_health_probe.yml`, stdlib-Python-in-Ansible with the
+  same DIAGNOSTIC SUMMARY contract. Pods reach the demo services via `host.k3d.internal`.
+- **Gateway**: `awx-gateway/` compose service at `http://localhost:8801/mcp`, mirroring
+  `list_projects`, `list_jobs`, `get_job`, `get_job_definition`, `run_job_and_wait`,
+  `get_execution_output`, `create_job` onto `/api/v2/`. `AWX_TOKEN` comes from `.env`.
+  Backend nuance: `create_job` wires a template around an existing playbook — new playbooks
+  arrive via git.
+- **incident.io hookup**: add `host.docker.internal:8801` to the connector-proxy
+  `--forward-dest-allowlist` and add an MCP server with URL
+  `http://host.docker.internal:8801/mcp`.
+- **Known operator quirk**: the awx-operator's `kube-rbac-proxy` sidecar image is gone from
+  gcr.io — patch to `quay.io/brancz/kube-rbac-proxy:v0.15.0` after install.
+
 ## Where data lives
 
 | Volume         | Mount                          | Contents                        |
