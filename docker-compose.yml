@@ -60,20 +60,9 @@ services:
       retries: 6
     restart: unless-stopped
 
-  # Second-backend bridge: mirrors the Rundeck gateway's MCP tool names onto AWX
-  # (running on k3d, UI/API at host port 8090) so the same incident.io skills
-  # drive either automation backend. Endpoint: http://localhost:8801/mcp
-  awx-gateway:
-    build:
-      context: awx-gateway
-    image: awx-mcp-gateway:local
-    container_name: awx-mcp-gateway
-    ports:
-      - "8801:8801"
-    environment:
-      AWX_URL: http://host.docker.internal:8090
-      AWX_TOKEN: ${AWX_TOKEN:?set AWX_TOKEN in .env}
-    restart: unless-stopped
+  # NOTE: the AWX second-backend gateway (awx-gateway/, port 8801) was torn down —
+  # its runtime is deleted but the source and rebuild recipe are kept. See the
+  # "AWX second backend" section in README.md to recreate it.
 
 volumes:
   pgdata:
