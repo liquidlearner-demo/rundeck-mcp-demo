@@ -160,6 +160,21 @@ secrets** — they grant job execution; don't commit or share them.
 > reach them directly — a caller needs a route to this box (the private connector, if it
 > forwards HTTP and `host.docker.internal:4440` is allowlisted, or a tunnel).
 
+### incident.io wiring (alert → auto vendor check)
+
+An **active incident.io workflow** ("Alert → Rundeck vendor status check", created via the
+public API v2) triggers on `alert.updated` with condition *Alert → Source is
+`Prometheus Alertmanager alerts`*, `once_for: alert`, and runs a
+`webhook.send_via_private_connector` step: POST through the **Local Prod Connection**
+connector to the vendor-status-check defaults webhook. Net effect: every demo alert
+automatically runs the vendor rule-out in Rundeck before anyone opens the incident.
+
+Prerequisite for delivery: the connector-proxy's `--forward-dest-allowlist` must include
+`host.docker.internal:4440`. API notes (learned building it): workflow create/update needs a
+`workflows_editor` key; the webhook step's positional params are
+`[connector, method, url, headers[], body, secret, …]`; the alert-source condition subject is
+`alert.source`.
+
 > Non-expiring API tokens: the compose sets `RUNDECK_API_TOKENS_DURATION_MAX: "0"` after the
 > original 30-day token silently expired and broke the MCP gateway. Mint with `duration: "0"`.
 
