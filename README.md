@@ -137,6 +137,32 @@ They are **authoring examples for the incident.io agent** — each is tagged `te
 `list_jobs(project="_Templates")` → `get_job_definition` → adapt the YAML → `create_job` into a
 real project.
 
+## Job webhooks (inbound triggers)
+
+Jobs in the `Diagnostics` project have inbound webhook endpoints — a POST to the URL runs the
+job, no Rundeck API token needed (the URL's own token is the auth). Created via
+`POST /api/47/project/Diagnostics/webhook` with the `webhook-run-job` event plugin; endpoint
+URLs look like `http://localhost:4440/api/47/webhook/<authToken>`.
+
+Two variants per job (the basic Run Job plugin can't do per-field fallbacks — a missing JSON
+field maps to `null` and enforced options reject it):
+
+| Variant | argString | Caller contract |
+| --- | --- | --- |
+| `<job>-hook` | `-service ${data.service}` etc. | JSON body **must** include the mapped field(s), e.g. `{"vendor": "github"}` |
+| `<job>-hook-defaults` | *(empty)* | Any/empty POST fires the job with its default options |
+
+Current hooks: `vendor-status-check-hook[-defaults]`, `service-quickcheck-bundle-hook[-defaults]`.
+List them (incl. auth tokens): `GET /api/47/project/Diagnostics/webhooks`. **Webhook URLs are
+secrets** — they grant job execution; don't commit or share them.
+
+> Reachability: these listen on `localhost:4440`. incident.io cloud (workflows/alerts) can't
+> reach them directly — a caller needs a route to this box (the private connector, if it
+> forwards HTTP and `host.docker.internal:4440` is allowlisted, or a tunnel).
+
+> Non-expiring API tokens: the compose sets `RUNDECK_API_TOKENS_DURATION_MAX: "0"` after the
+> original 30-day token silently expired and broke the MCP gateway. Mint with `duration: "0"`.
+
 ## AWX second backend (torn down — how to recreate)
 
 The "same skill, two backends" experiment proved the pattern isn't Rundeck-specific: AWX ran

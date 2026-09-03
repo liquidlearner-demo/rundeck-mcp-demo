@@ -28,6 +28,9 @@ services:
       - "4440:4440"
     environment:
       RUNDECK_GRAILS_URL: http://localhost:4440
+      # Allow non-expiring API tokens (default caps at 30d, which broke the MCP gateway
+      # when the token silently expired).
+      RUNDECK_API_TOKENS_DURATION_MAX: "0"
       RUNDECK_DATABASE_DRIVER: org.postgresql.Driver
       RUNDECK_DATABASE_URL: jdbc:postgresql://postgres:5432/rundeck
       RUNDECK_DATABASE_USERNAME: rundeck
